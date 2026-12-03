@@ -1,0 +1,97 @@
+name: release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {} # run on next to cut a prerelease
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  test:
+    uses: ./.github/workflows/full-tests.yml
+  version:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - id: v
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          npx -y -p semantic-release@25 -p @semantic-release/exec@7 \
+            -p conventional-changelog-conventionalcommits@9 semantic-release --dry-run
+          if [ -f .release-version ]; then echo "version=$(cat .release-version)" >> "$GITHUB_OUTPUT"; fi
+  build:
+    needs: version
+    if: needs.version.outputs.version != ''
+    strategy:
+      matrix:
+        os: ${{ fromJSON(vars.FULL_TEST_OS || '["ubuntu-latest","windows-latest","macos-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - run: scripts/build.sh "$VERSION"
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.os }}
+          path: dist/
+          if-no-files-found: error
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: dist-*
+          merge-multiple: true
+      - uses: actions/attest@v4
+        with:
+          subject-path: "dist/**"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          npx -y -p semantic-release@25 -p @semantic-release/exec@7 \
+            -p conventional-changelog-conventionalcommits@9 semantic-release
+  back-merge-reminder:
+    needs: publish
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## Back-merge needed
+
+          \`main\` has a new release. Open the back-merge pull request:
+
+              gh pr create -R $GITHUB_REPOSITORY --base next --head main --title "chore: back-merge main into next" --body "Back-merge after release."
+
+          Merge it with **Create a merge commit** (never squash or rebase).
+          Conflicts: see the Back-merge section in CONTRIBUTING.md.
+          EOF

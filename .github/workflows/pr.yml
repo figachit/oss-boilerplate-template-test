@@ -1,0 +1,62 @@
+name: pr
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  pr-title:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: amannn/action-semantic-pull-request@v6
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          types: |
+            feat
+            fix
+            perf
+            revert
+            docs
+            refactor
+            test
+            build
+            ci
+            chore
+            style
+          subjectPattern: ^(?![A-Z]).+$
+  branch-target:
+    runs-on: ubuntu-latest
+    steps:
+      - name: PRs to main must come from next (same repo) or hotfix/*
+        if: github.base_ref == 'main'
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          if [ "$HEAD_REF" = "next" ] && [ "$SAME_REPO" = "true" ]; then exit 0; fi
+          case "$HEAD_REF" in hotfix/*) exit 0;; esac
+          echo "::error::Target next instead. Only next (release) and hotfix/* PRs may target main."
+          exit 1
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Lint every hotfix commit
+        if: github.base_ref == 'main' && startsWith(github.head_ref, 'hotfix/')
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: scripts/check-commits.sh "$BASE..HEAD"
+      - name: Forbid manual version and changelog edits
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          changed=$(git diff --name-only "$BASE"...HEAD)
+          if echo "$changed" | grep -qx 'CHANGELOG.md'; then echo "::error::CHANGELOG.md is generated"; exit 1; fi
+          if git diff "$BASE"...HEAD -- package.json pubspec.yaml | grep -qE '^[+-]\s*"?version"?\s*:'; then
+            echo "::error::Versions come from git tags; do not edit version fields"; exit 1; fi
+          if git diff "$BASE"...HEAD -- CMakeLists.txt | grep -qE '^[+-].*project\(.*VERSION'; then
+            echo "::error::Do not edit project(VERSION) in CMake"; exit 1; fi

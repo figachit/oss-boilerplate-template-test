@@ -1,0 +1,9 @@
+# Stack-specific: install your project's toolchain here.
+name: setup
+description: Install the toolchain used by scripts/
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v7
+      with:
+        python-version: "3.x"
